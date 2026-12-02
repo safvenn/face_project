@@ -1,0 +1,6 @@
+# Only send the app and its runtime dependency list to Docker.
+**
+!Dockerfile
+!.dockerignore
+!app.py
+!requirements-docker.txt
