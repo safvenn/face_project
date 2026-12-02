@@ -1,0 +1,14 @@
+streamlit
+streamlit-webrtc
+av
+opencv-python
+face-recognition
+numpy
+pandas
+numpy==1.26.4
+matplotlib
+seaborn
+opencv-python==4.11.0.86
+ipykernel
+cmake
+face_recognition
