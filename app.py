@@ -194,6 +194,14 @@ STYLE = """
 .fp-bar-col:last-child .fp-bar {background:linear-gradient(0deg,#147c77,#2DD4BF);}
 .fp-track {height:9px;border-radius:9px;background:var(--fp-elevated);border:1px solid var(--fp-border);overflow:hidden;margin-top:12px;}
 .fp-fill {height:100%;background:linear-gradient(90deg,#8b5cf6,#2dd4bf);border-radius:9px;}
+.fp-steps {display:flex;gap:12px;margin:0 0 24px;}
+.fp-step {flex:1;padding:14px 16px;border:1px solid var(--fp-border);border-radius:12px;background:var(--fp-surface);color:var(--fp-muted);font-size:.85rem;}
+.fp-step b {color:var(--fp-teal);margin-right:9px;}
+.fp-capture {text-align:center;padding:35px 20px;background:radial-gradient(ellipse at center,#263747,#141C28);border:1px dashed #526279;border-radius:16px;color:var(--fp-text);}
+.fp-face-guide {width:106px;height:136px;border:2px solid var(--fp-teal);border-radius:48% 48% 44% 44%;margin:0 auto 20px;box-shadow:0 0 0 12px #2dd4bf08;}
+.fp-capture p,.fp-tip p {color:var(--fp-muted);font-size:.86rem;margin:6px 0 0;}
+.fp-tip {padding:16px 0;border-bottom:1px solid var(--fp-border);color:var(--fp-text);}
+@media(max-width:700px) {.fp-steps{gap:6px;}.fp-step{padding:10px 8px;font-size:.75rem;}}
 @media(max-width:700px) {.block-container{padding:2.8rem 1rem 2rem;}.fp-hero{padding:23px 19px;}.fp-card{min-height:120px;}.fp-card .v{font-size:1.9rem;}}
 @media(prefers-reduced-motion:reduce) {.fp-card,.stButton button,.stDownloadButton button {transition:none;}}
 </style>
@@ -357,6 +365,8 @@ if page != 'Live Attendance':
     stop_camera()
 if page != 'Register Face':
     st.session_state.pop('registration_photo', None)
+    st.session_state.pop('registration_encoding', None)
+    st.session_state.pop('registration_check', None)
 st.sidebar.divider()
 st.sidebar.caption('CAMERA SETTINGS')
 camera_index = int(st.sidebar.number_input('Camera index', min_value=0,max_value=10,value=1,step=1,key='camera_index',disabled=st.session_state['camera_running']))
@@ -398,45 +408,119 @@ if page == 'Dashboard':
         display_table([{'Name':n,'Status':'Present' if n.casefold() in present else 'Not yet marked'} for n in sorted(faces,key=str.casefold) if query in n.casefold()],['Name','Status'])
 
 elif page == 'Register Face':
-    hero('People / Enrollment','Register a face','Create a local face profile for future attendance check-ins.')
-    left,right = st.columns([1,1.2])
+    hero('People / Enrollment', 'A great check-in starts here',
+         'Add a name, take a clear photo, and save your face profile.')
+    st.markdown('<div class="fp-steps"><div class="fp-step"><b>01</b> Your details</div>'
+                '<div class="fp-step"><b>02</b> Capture & review</div>'
+                '<div class="fp-step"><b>03</b> Save profile</div></div>', unsafe_allow_html=True)
+    saved = st.session_state.pop('registration_saved', None)
+    if saved:
+        st.success(f'{saved} is registered. You can now use Live Attendance to check in.')
+    left, right = st.columns([1, 1.65], gap='large')
     with left:
         with st.container(border=True):
-            st.subheader('01 · Person details')
-            name = st.text_input('Full name',placeholder='Enter full name').strip()
-            consent = st.checkbox('The person agrees to biometric registration.')
-            st.caption('Use good lighting and keep exactly one face in view.')
-            if st.button('Capture photo',disabled=not consent,type='primary',use_container_width=True):
-                st.session_state.pop('registration_photo',None)
-                with st.spinner('Capturing photo...'):
-                    photo = capture_photo(camera_index)
-                if photo is None:
-                    st.error('Camera unavailable. Try another camera index.')
-                else:
-                    st.session_state['registration_photo'] = photo
-            if not consent:
-                st.session_state.pop('registration_photo',None)
-            photo = st.session_state.get('registration_photo')
-            if st.button('Save face profile',disabled=not(name and consent and photo is not None),use_container_width=True):
-                with st.spinner('Creating face encoding...'):
-                    rgb = cv2.cvtColor(photo,cv2.COLOR_BGR2RGB)
-                    locations = fr.face_locations(rgb,model='hog')
-                    encodings = fr.face_encodings(rgb,locations)
-                    if len(locations)!=1 or len(encodings)!=1:
-                        st.error('Exactly one face must be visible. Capture another photo.')
-                    elif register_face(name,encodings[0]):
-                        st.session_state.pop('registration_photo',None)
-                        st.success(f'{name} registered successfully.')
-                    else:
-                        st.warning('This name is already registered.')
+            st.subheader('Your details')
+            name = st.text_input('Full name', placeholder='e.g. Alex Morgan',
+                                 key='registration_name', max_chars=80).strip()
+            duplicate = bool(name) and any(n.casefold() == name.casefold() for n in load_faces())
+            if duplicate:
+                st.warning('This name already has a profile. Use a unique name to register another person.')
+            consent = st.checkbox('I agree to this person’s biometric registration.', key='registration_consent')
+            st.caption('Only a face encoding is saved locally, not the photo.')
+        st.markdown('<div class="fp-tip"><strong>Find your light</strong><p>Face a window or lamp. Avoid bright light behind you.</p></div>'
+                    '<div class="fp-tip"><strong>Keep it just you</strong><p>Look straight at the lens with your whole face visible.</p></div>'
+                    '<div class="fp-tip"><strong>Pause, then capture</strong><p>Hold still and keep a natural expression for a clear photo.</p></div>',
+                    unsafe_allow_html=True)
+    ready = bool(name and consent and not duplicate)
+    source = st.session_state.get('registration_source')
+    identity = (name, consent, source, camera_index)
+    if st.session_state.get('registration_identity') != identity or not ready:
+        for key in ('registration_photo', 'registration_encoding', 'registration_check'):
+            st.session_state.pop(key, None)
+        st.session_state['registration_generation'] = st.session_state.get('registration_generation', 0) + 1
+        st.session_state['registration_identity'] = identity
     with right:
-        st.subheader('02 · Camera preview')
-        photo = st.session_state.get('registration_photo')
-        if photo is None:
-            empty_state('Ready to capture','Your photo preview appears here. Only the face encoding is saved.')
-        else:
-            st.image(photo,channels='BGR',caption='Review the photo before saving.')
-    st.caption('Face encodings are sensitive biometric data. Keep data.json private.')
+        with st.container(border=True):
+            st.subheader('Capture & review')
+            source = st.radio('Camera source', ['Browser camera', 'Local webcam'], horizontal=True,
+                              key='registration_source',
+                              help='Browser camera shows a live preview. Local webcam uses the camera attached to the computer running this app.')
+            # Changing the source invalidates any previous capture.
+            if source != identity[2]:
+                for key in ('registration_photo', 'registration_encoding', 'registration_check'):
+                    st.session_state.pop(key, None)
+                st.session_state['registration_identity'] = (name, consent, source, camera_index)
+            photo = st.session_state.get('registration_photo')
+            new_photo = None
+            if not ready:
+                st.markdown('<div class="fp-capture"><div class="fp-face-guide" aria-hidden="true"></div>'
+                            '<strong>Let us get you camera-ready</strong><p>Enter a unique name and confirm consent to begin.</p></div>',
+                            unsafe_allow_html=True)
+            elif photo is None:
+                if source == 'Browser camera':
+                    st.caption('Allow camera access, center your face in the preview, then take a photo.')
+                    shot = st.camera_input('Take your registration photo',
+                                           key=f"registration_capture_{st.session_state.get('registration_generation', 0)}")
+                    if shot is not None:
+                        new_photo = cv2.imdecode(np.frombuffer(shot.getvalue(), dtype=np.uint8), cv2.IMREAD_COLOR)
+                        if new_photo is None:
+                            st.error('This photo could not be read. Clear it and take another photo.')
+                    with st.expander('Camera not appearing?'):
+                        st.write('Allow camera access in your browser settings. Browser capture needs localhost or HTTPS. '
+                                 'If the camera is attached to the app’s computer, try Local webcam above.')
+                else:
+                    st.info(f'Using camera {camera_index} on the app’s computer. Adjust Camera index in the sidebar if needed.')
+                    if st.button('Capture photo', type='primary', use_container_width=True):
+                        countdown = st.empty()
+                        for seconds in (3, 2, 1):
+                            countdown.info(f'Look at the camera - capturing in {seconds}...')
+                            time.sleep(1)
+                        countdown.empty()
+                        with st.spinner('Capturing your photo...'):
+                            new_photo = capture_photo(camera_index)
+                        if new_photo is None:
+                            st.error('Could not open the camera. Close other camera apps or try another camera index.')
+            if new_photo is not None:
+                st.session_state['registration_photo'] = new_photo
+                with st.spinner('Checking your photo...'):
+                    rgb = cv2.cvtColor(new_photo, cv2.COLOR_BGR2RGB)
+                    locations = fr.face_locations(rgb, model='hog')
+                    encodings = fr.face_encodings(rgb, locations) if len(locations) == 1 else []
+                if len(locations) == 1 and len(encodings) == 1:
+                    st.session_state['registration_encoding'] = encodings[0]
+                    st.session_state['registration_check'] = 'One face detected. Review your photo, then save your profile.'
+                else:
+                    st.session_state.pop('registration_encoding', None)
+                    st.session_state['registration_check'] = ('More than one face detected. Retake with only you in view.'
+                        if len(locations) > 1 else 'No clear face detected. Face the light, look at the lens, and retake.')
+                st.rerun()
+            photo = st.session_state.get('registration_photo')
+            encoding = st.session_state.get('registration_encoding')
+            if photo is not None:
+                st.image(photo, channels='BGR', use_container_width=True, caption='Check that your face is clear and fully visible.')
+                if encoding is not None:
+                    st.success(st.session_state['registration_check'])
+                else:
+                    st.warning(st.session_state['registration_check'])
+                retake, save = st.columns([1, 1.5])
+                if retake.button('Retake photo', use_container_width=True):
+                    for key in ('registration_photo', 'registration_encoding', 'registration_check'):
+                        st.session_state.pop(key, None)
+                    st.session_state['registration_generation'] += 1
+                    st.rerun()
+                if save.button('Save face profile', type='primary', use_container_width=True,
+                               disabled=not ready or encoding is None):
+                    if register_face(name, encoding):
+                        for key in ('registration_photo', 'registration_encoding', 'registration_check',
+                                    'registration_name', 'registration_consent'):
+                            st.session_state.pop(key, None)
+                        st.session_state['registration_generation'] += 1
+                        st.session_state['registration_saved'] = name
+                        st.rerun()
+                    else:
+                        st.warning('This name was just registered. Choose a different name.')
+            else:
+                st.caption('Save becomes available after a photo with exactly one face is detected.')
 
 elif page == 'Live Attendance':
     hero('Live / Check-in','Live attendance','Start the local camera to recognize enrolled faces and record daily attendance.')
